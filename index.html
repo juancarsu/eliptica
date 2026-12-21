@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111111">
+<title>Elíptica · Entrenador</title>
+<style>
+  :root {
+    --fondo: #111; --panel: #1c1c1e; --borde: #2c2c2e; --texto: #f2f2f2; --suave: #9a9a9e;
+    --acento: #d10027; --ok: #2fbf71;
+    --z0: #3a3a3c; --z1: #8e8e93; --z2: #3aa7e0; --z3: #5fc93f; --z4: #f2b705; --z5: #e5245e;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--fondo); color: var(--texto); font: 16px/1.4 system-ui, -apple-system, Roboto, sans-serif;
+         padding: max(12px, env(safe-area-inset-top)) 12px 40px; }
+  h1 { font-size: 18px; margin: 0 0 10px; display: flex; justify-content: space-between; align-items: center; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+  .chip { font-size: 13px; padding: 4px 10px; border-radius: 999px; background: var(--panel); border: 1px solid var(--borde); color: var(--suave); }
+  .chip.on { color: var(--ok); border-color: var(--ok); }
+  button { font: inherit; border: 0; border-radius: 12px; padding: 12px 14px; background: var(--panel); color: var(--texto);
+           border: 1px solid var(--borde); cursor: pointer; }
+  button:disabled { opacity: .4; }
+  button.prim { background: var(--acento); border-color: var(--acento); font-weight: 600; }
+  .fila { display: flex; gap: 8px; margin-bottom: 10px; }
+  .fila > * { flex: 1; }
+  .objetivo { background: var(--panel); border: 1px solid var(--borde); border-radius: 14px; padding: 10px 12px; margin-bottom: 10px; font-size: 14px; }
+  .objetivo b { color: #fff; }
+  .rejilla { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+  .tile { background: var(--panel); border: 1px solid var(--borde); border-radius: 14px; padding: 10px 12px; }
+  .tile .et { font-size: 12px; color: var(--suave); text-transform: uppercase; letter-spacing: .04em; }
+  .tile .v { font-size: 40px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .tile .u { font-size: 14px; color: var(--suave); margin-left: 4px; font-weight: 400; }
+  .tile.grande { grid-column: span 2; text-align: center; transition: background .4s; }
+  .tile.grande .v { font-size: 72px; }
+  .nivel { display: flex; align-items: center; justify-content: space-between; }
+  .nivel button { width: 52px; height: 52px; font-size: 26px; padding: 0; }
+  .auto { display: flex; align-items: center; gap: 10px; background: var(--panel); border: 1px solid var(--borde); border-radius: 14px; padding: 10px 12px; margin-bottom: 10px; font-size: 14px; }
+  .auto input { width: 22px; height: 22px; }
+  .msg { font-size: 14px; color: var(--suave); min-height: 20px; margin: 6px 2px 10px; }
+  .msg.error { color: #ff6b6b; }
+  details { background: var(--panel); border: 1px solid var(--borde); border-radius: 14px; padding: 10px 12px; margin-bottom: 10px; }
+  summary { cursor: pointer; color: var(--suave); }
+  label { display: block; font-size: 13px; color: var(--suave); margin-top: 10px; }
+  input[type=text], input[type=number], select { width: 100%; font: inherit; padding: 10px; border-radius: 10px; border: 1px solid var(--borde); background: #000; color: var(--texto); }
+  pre { font-size: 11px; white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow: auto; color: var(--suave); }
+  a.boton { display: block; text-align: center; text-decoration: none; color: #fff; background: var(--ok); border-radius: 12px; padding: 12px; font-weight: 600; margin-bottom: 10px; }
+  .oculto { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Elíptica <span id="reloj" class="chip">00:00</span></h1>
+
+<div class="chips">
+  <span id="chipEliptica" class="chip">Elíptica: desconectada</span>
+  <span id="chipFC" class="chip">H10: desconectado</span>
+  <span id="chipControl" class="chip oculto">Control de resistencia</span>
+</div>
+
+<div id="sinBluetooth" class="msg error oculto">
+  Este navegador no permite Bluetooth web. Usa Chrome en Android o en el ordenador (en iPhone, el navegador Bluefy).
+</div>
+
+<div class="fila">
+  <button id="btnEliptica">Conectar elíptica</button>
+  <button id="btnFC">Conectar H10</button>
+</div>
+
+<div id="objetivo" class="objetivo">Cargando la sesión recomendada…</div>
+
+<div class="rejilla">
+  <div id="tileFC" class="tile grande">
+    <div class="et">Pulso <span id="zona"></span></div>
+    <div class="v"><span id="vFC">--</span><span class="u">ppm</span></div>
+  </div>
+  <div class="tile" style="grid-column: span 2">
+    <div class="et">Nivel de resistencia</div>
+    <div class="nivel">
+      <button id="btnMenos" disabled>−</button>
+      <div class="v" id="vNivel">--</div>
+      <button id="btnMas" disabled>+</button>
+    </div>
+  </div>
+  <div class="tile"><div class="et">Cadencia</div><div class="v"><span id="vCad">--</span><span class="u">rpm</span></div></div>
+  <div class="tile"><div class="et">Potencia</div><div class="v"><span id="vW">--</span><span class="u">W</span></div></div>
+  <div class="tile"><div class="et">Distancia</div><div class="v"><span id="vDist">--</span><span class="u">km</span></div></div>
+  <div class="tile"><div class="et">Calorías</div><div class="v"><span id="vKcal">--</span><span class="u">kcal</span></div></div>
+</div>
+
+<div id="cajaAuto" class="auto oculto">
+  <input type="checkbox" id="chkAuto">
+  <label for="chkAuto" style="margin:0;color:var(--texto)">Ajustar la resistencia sola para mantener el pulso en la zona objetivo
+    <span id="txtAuto" style="display:block;color:var(--suave);font-size:12px"></span></label>
+</div>
+
+<div class="fila">
+  <button id="btnEmpezar" class="prim">Empezar</button>
+  <button id="btnPausa" disabled>Pausa</button>
+</div>
+<div class="fila">
+  <button id="btnTerminar" disabled>Terminar y enviar</button>
+</div>
+<div id="msg" class="msg"></div>
+<a id="enlaceForm" class="boton oculto" target="_blank" rel="noopener">Contar cómo me he sentido</a>
+<button id="btnReenviar" class="oculto" style="width:100%;margin-bottom:10px">Reenviar sesiones pendientes</button>
+
+<details id="ajustes">
+  <summary>Ajustes</summary>
+  <label>URL de la aplicación web del script
+    <input type="text" id="cfgUrl" placeholder="https://script.google.com/macros/s/…/exec"></label>
+  <label>Clave de la conexión (la da el menú del script)
+    <input type="text" id="cfgClave" autocomplete="off"></label>
+  <label>FC máxima (ppm)
+    <input type="number" id="cfgFcMax" value="174"></label>
+  <label>Valor bruto de resistencia → nivel
+    <select id="cfgFactor">
+      <option value="auto">Automático</option>
+      <option value="10">Dividir entre 10 (estándar)</option>
+      <option value="1">Tal cual</option>
+    </select></label>
+  <label>Cadencia que envía la máquina → RPM
+    <select id="cfgCad">
+      <option value="1">Tal cual</option>
+      <option value="2">Dividir entre 2 (si envía pasos y no vueltas)</option>
+    </select></label>
+  <div class="fila" style="margin-top:12px">
+    <button id="btnGuardar">Guardar ajustes</button>
+  </div>
+</details>
+
+<details>
+  <summary>Datos técnicos (para calibrar)</summary>
+  <pre id="log"></pre>
+  <button id="btnCopiarLog" style="width:100%">Copiar</button>
+</details>
+
+<script src="ftms.js"></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const U = FTMS.UUID;
+
+// ── Estado ──
+const cfg = Object.assign({ url: '', clave: '', fcMax: 174, factor: 'auto', cad: '1' },
+  JSON.parse(localStorage.getItem('cfg') || '{}'));
+const st = {
+  maquina: null, ctrl: null, rango: null, tipoDatos: '',
+  fcSensor: null, ultimo: {}, fcH10: null,
+  corriendo: false, inicio: null, segundos: 0, muestras: [], timer: null,
+  objetivo: null, objetivoTexto: '', nivelPedido: null, segDesdeCambio: 999, wake: null, log: []
+};
+
+// ── Utilidades ──
+function mensaje(t, error) { $('msg').textContent = t || ''; $('msg').classList.toggle('error', !!error); }
+function hex(dv) { return Array.from(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength)).map(b => b.toString(16).padStart(2, '0')).join(' '); }
+function anotar(linea) {
+  st.log.push(new Date().toLocaleTimeString() + ' ' + linea);
+  if (st.log.length > 80) st.log.splice(10, 1); // conserva las 10 primeras líneas y las últimas
+  $('log').textContent = st.log.join('\n');
+}
+function factor() { return cfg.factor === 'auto' ? FTMS.factorResistencia(st.rango) : Number(cfg.factor); }
+function rangoNiveles() {
+  const f = factor();
+  if (st.rango && st.rango.max) return { min: Math.max(1, Math.round(st.rango.min / f)), max: Math.round(st.rango.max / f) };
+  return { min: 1, max: 15 };
+}
+function mmss(s) { return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); }
+function hoyISO(d) { d = d || new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+
+// ── Ajustes ──
+function cargarAjustes() {
+  $('cfgUrl').value = cfg.url; $('cfgClave').value = cfg.clave; $('cfgFcMax').value = cfg.fcMax;
+  $('cfgFactor').value = cfg.factor; $('cfgCad').value = cfg.cad;
+  if (!cfg.url || !cfg.clave) $('ajustes').open = true;
+}
+$('btnGuardar').onclick = () => {
+  cfg.url = $('cfgUrl').value.trim(); cfg.clave = $('cfgClave').value.trim();
+  cfg.fcMax = Number($('cfgFcMax').value) || 174; cfg.factor = $('cfgFactor').value; cfg.cad = $('cfgCad').value;
+  localStorage.setItem('cfg', JSON.stringify(cfg));
+  mensaje('Ajustes guardados.');
+  cargarObjetivo();
+};
+
+// ── Sesión recomendada (desde la hoja) ──
+async function cargarObjetivo() {
+  if (!cfg.url || !cfg.clave) { $('objetivo').textContent = 'Configura la URL y la clave en «Ajustes» para ver la sesión recomendada.'; return; }
+  try {
+    const r = await fetch(cfg.url + '?accion=objetivo&clave=' + encodeURIComponent(cfg.clave));
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'sin datos');
+    const p = j.proxima_sesion || {};
+    st.objetivo = FTMS.rangoDeTexto(p.fc_objetivo);
+    st.objetivoTexto = p.fc_objetivo || '';
+    $('objetivo').innerHTML = '';
+    const linea = (et, v) => { if (!v) return; const d = document.createElement('div'); d.innerHTML = '<b></b> '; d.firstChild.textContent = et; d.append(String(v)); $('objetivo').append(d); };
+    linea('Hoy:', [p.tipo, p.duracion_total_min ? p.duracion_total_min + ' min' : ''].filter(Boolean).join(' · '));
+    linea('Pulso:', p.fc_objetivo); linea('Nivel:', p.nivel_resistencia); linea('Cadencia:', p.cadencia_rpm);
+    linea('Estructura:', p.parte_principal);
+    if (!$('objetivo').childNodes.length) $('objetivo').textContent = 'Aún no hay recomendación: haz una sesión suave en Z2.';
+    actualizarTextoAuto();
+  } catch (e) {
+    $('objetivo').textContent = 'No se pudo cargar la sesión recomendada (' + e.message + ').';
+  }
+}
+
+// ── Bluetooth: elíptica ──
+$('btnEliptica').onclick = async () => {
+  try {
+    const dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [U.FTMS] }] });
+    dev.addEventListener('gattserverdisconnected', () => {
+      $('chipEliptica').textContent = 'Elíptica: desconectada'; $('chipEliptica').classList.remove('on');
+      st.ctrl = null; activarControl(false); mensaje('Se ha perdido la conexión con la elíptica. Pulsa «Conectar elíptica».', true);
+    });
+    mensaje('Conectando con ' + (dev.name || 'la elíptica') + '…');
+    const srv = await (await dev.gatt.connect()).getPrimaryService(U.FTMS);
+    st.maquina = dev;
+
+    let car = null;
+    for (const [uuid, tipo] of [[U.CROSS_TRAINER_DATA, 'cross_trainer'], [U.INDOOR_BIKE_DATA, 'indoor_bike']]) {
+      try { car = await srv.getCharacteristic(uuid); st.tipoDatos = tipo; break; } catch (e) { /* probar el siguiente */ }
+    }
+    if (!car) throw new Error('la máquina no envía datos de entrenamiento FTMS');
+    anotar('Dispositivo: ' + (dev.name || '?') + ' · datos: ' + st.tipoDatos);
+
+    try { st.rango = FTMS.parseRangoResistencia(await (await srv.getCharacteristic(U.RESISTANCE_RANGE)).readValue()); anotar('Rango resistencia: ' + JSON.stringify(st.rango)); }
+    catch (e) { anotar('Sin rango de resistencia'); }
+
+    car.addEventListener('characteristicvaluechanged', ev => {
+      const dv = ev.target.value;
+      if (st.log.length < 10 || Math.random() < 0.02) anotar('Datos: ' + hex(dv));
+      const d = st.tipoDatos === 'cross_trainer' ? FTMS.parseCrossTrainer(dv) : FTMS.parseIndoorBike(dv);
+      st.ultimo = d;
+      pintar();
+    });
+    await car.startNotifications();
+
+    try {
+      st.ctrl = await srv.getCharacteristic(U.CONTROL_POINT);
+      st.ctrl.addEventListener('characteristicvaluechanged', ev => anotar('Control: ' + hex(ev.target.value)));
+      await st.ctrl.startNotifications();
+      await escribirControl(new Uint8Array([0x00])); // Request Control
+      activarControl(true);
+    } catch (e) { st.ctrl = null; activarControl(false); anotar('Sin control de resistencia: ' + e.message); }
+
+    $('chipEliptica').textContent = 'Elíptica: ' + (dev.name || 'conectada'); $('chipEliptica').classList.add('on');
+    mensaje('Elíptica conectada. Empieza a pedalear para ver los datos.');
+  } catch (e) {
+    if (e.name !== 'NotFoundError') mensaje('No se pudo conectar la elíptica: ' + e.message, true);
+  }
+};
+
+async function escribirControl(bytes) {
+  if (!st.ctrl) return;
+  if (st.ctrl.writeValueWithResponse) await st.ctrl.writeValueWithResponse(bytes); else await st.ctrl.writeValue(bytes);
+  anotar('Orden: ' + Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join(' '));
+}
+
+function activarControl(si) {
+  $('btnMenos').disabled = !si; $('btnMas').disabled = !si;
+  $('chipControl').classList.toggle('oculto', !si); $('chipControl').classList.toggle('on', si);
+  $('cajaAuto').classList.toggle('oculto', !si);
+  if (!si) $('chkAuto').checked = false;
+}
+
+function nivelActual() {
+  return st.ultimo.resistencia_bruta != null ? Math.round(st.ultimo.resistencia_bruta / factor()) : st.nivelPedido;
+}
+
+async function ponerNivel(n) {
+  const r = rangoNiveles();
+  n = Math.max(r.min, Math.min(r.max, n));
+  st.nivelPedido = n; st.segDesdeCambio = 0;
+  try { await escribirControl(FTMS.ordenResistencia(n, factor())); }
+  catch (e) { mensaje('La elíptica no ha aceptado el cambio de nivel: ' + e.message, true); }
+}
+$('btnMenos').onclick = () => ponerNivel((nivelActual() || 1) - 1);
+$('btnMas').onclick = () => ponerNivel((nivelActual() || 1) + 1);
+
+// ── Bluetooth: pulsómetro ──
+$('btnFC').onclick = async () => {
+  try {
+    const dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [U.HR_SERVICE] }] });
+    dev.addEventListener('gattserverdisconnected', () => { $('chipFC').textContent = 'H10: desconectado'; $('chipFC').classList.remove('on'); st.fcH10 = null; });
+    const car = await (await (await dev.gatt.connect()).getPrimaryService(U.HR_SERVICE)).getCharacteristic(U.HR_MEASUREMENT);
+    car.addEventListener('characteristicvaluechanged', ev => { st.fcH10 = FTMS.parseFC(ev.target.value).fc; pintar(); });
+    await car.startNotifications();
+    $('chipFC').textContent = 'Pulso: ' + (dev.name || 'conectado'); $('chipFC').classList.add('on');
+  } catch (e) {
+    if (e.name !== 'NotFoundError') mensaje('No se pudo conectar el pulsómetro: ' + e.message, true);
+  }
+};
+
+// ── Pantalla ──
+function fcActual() { return st.fcH10 || st.ultimo.fc || null; }
+function cadActual() {
+  const d = st.ultimo;
+  const v = d.rpm != null ? d.rpm : d.pasos_min;
+  return v == null ? null : Math.round(v / Number(cfg.cad));
+}
+function pintar() {
+  const d = st.ultimo, fc = fcActual(), z = FTMS.zonaFC(fc, cfg.fcMax);
+  $('vFC').textContent = fc || '--';
+  $('zona').textContent = z ? '· Z' + z : '';
+  $('tileFC').style.background = z ? 'var(--z' + z + ')' : 'var(--panel)';
+  const n = nivelActual(); $('vNivel').textContent = n != null ? n : '--';
+  const c = cadActual(); $('vCad').textContent = c != null ? c : '--';
+  $('vW').textContent = d.potencia_w != null ? d.potencia_w : '--';
+  $('vDist').textContent = d.distancia_m != null ? (d.distancia_m / 1000).toFixed(2) : '--';
+  $('vKcal').textContent = d.kcal_total != null ? d.kcal_total : '--';
+}
+function actualizarTextoAuto() {
+  $('txtAuto').textContent = st.objetivo
+    ? 'Objetivo: ' + st.objetivo.min + '-' + st.objetivo.max + ' ppm. Cambia un nivel cada 45 s como máximo.'
+    : 'Sin objetivo de pulso cargado: se usará Z2 (' + Math.round(cfg.fcMax * 0.6) + '-' + Math.round(cfg.fcMax * 0.7) + ' ppm).';
+}
+
+// ── Grabación ──
+function tic() {
+  st.segundos += 1; st.segDesdeCambio += 1;
+  $('reloj').textContent = mmss(st.segundos);
+  const d = st.ultimo;
+  st.muestras.push({
+    t: st.segundos, fc: fcActual(), nivel: nivelActual(), cad: cadActual(),
+    w: d.potencia_w != null ? d.potencia_w : null, dist: d.distancia_m != null ? d.distancia_m : null,
+    kcal: d.kcal_total != null ? d.kcal_total : null
+  });
+  if ($('chkAuto').checked) {
+    const objetivo = st.objetivo || { min: Math.round(cfg.fcMax * 0.6), max: Math.round(cfg.fcMax * 0.7) };
+    const r = rangoNiveles(), n = nivelActual();
+    const cad = cadActual();
+    if (cad == null || cad >= 50) { // si casi no pedaleas, no toca nada
+      const nuevo = FTMS.decidirNivel({ fc: fcActual(), objetivo, nivel: n, minNivel: r.min, maxNivel: r.max, segDesdeCambio: st.segDesdeCambio, esperaSeg: 45 });
+      if (nuevo !== n) ponerNivel(nuevo);
+    }
+  }
+  if (st.segundos % 10 === 0) localStorage.setItem('enCurso', JSON.stringify({ inicio: st.inicio, muestras: st.muestras }));
+}
+
+async function pedirPantallaEncendida() {
+  try { if ('wakeLock' in navigator) st.wake = await navigator.wakeLock.request('screen'); } catch (e) { /* no crítico */ }
+}
+document.addEventListener('visibilitychange', () => { if (st.corriendo && document.visibilityState === 'visible') pedirPantallaEncendida(); });
+
+$('btnEmpezar').onclick = () => {
+  if (!st.inicio) { st.inicio = new Date().toISOString(); st.muestras = []; st.segundos = 0; }
+  st.corriendo = true; st.timer = setInterval(tic, 1000);
+  $('btnEmpezar').disabled = true; $('btnPausa').disabled = false; $('btnTerminar').disabled = false;
+  $('enlaceForm').classList.add('oculto');
+  pedirPantallaEncendida(); mensaje('Grabando.');
+};
+$('btnPausa').onclick = () => {
+  st.corriendo = false; clearInterval(st.timer);
+  $('btnEmpezar').disabled = false; $('btnEmpezar').textContent = 'Continuar'; $('btnPausa').disabled = true;
+  mensaje('En pausa.');
+};
+$('btnTerminar').onclick = async () => {
+  if (st.corriendo) $('btnPausa').onclick();
+  if (st.muestras.length < 60 && !confirm('La sesión dura menos de 1 minuto. ¿Enviarla igualmente?')) return;
+  const sesion = construirSesion();
+  guardarPendiente(sesion);
+  st.inicio = null; st.muestras = []; st.segundos = 0; localStorage.removeItem('enCurso');
+  $('btnEmpezar').textContent = 'Empezar'; $('btnTerminar').disabled = true; $('reloj').textContent = '00:00';
+  if (st.wake) { st.wake.release().catch(() => {}); st.wake = null; }
+  await enviarPendientes();
+};
+
+function construirSesion() {
+  const ini = new Date(st.inicio);
+  const porMinuto = [];
+  for (let i = 0; i < st.muestras.length; i += 60) {
+    const tramo = st.muestras.slice(i, i + 60);
+    const m = FTMS.resumir(tramo, cfg.fcMax);
+    porMinuto.push({ min: i / 60 + 1, fc: m.fc_media, nivel: m.nivel_medio, cad: m.cadencia_media, w: m.potencia_media_w });
+  }
+  return {
+    id: st.inicio,
+    fecha: hoyISO(ini),
+    hora_inicio: String(ini.getHours()).padStart(2, '0') + ':' + String(ini.getMinutes()).padStart(2, '0'),
+    dispositivo: st.maquina ? st.maquina.name || '' : '',
+    fuente_fc: st.fcH10 != null ? 'H10' : 'elíptica',
+    ajuste_automatico: $('chkAuto').checked,
+    objetivo_fc: st.objetivoTexto,
+    resumen: FTMS.resumir(st.muestras, cfg.fcMax),
+    por_minuto: porMinuto
+  };
+}
+
+function pendientes() { return JSON.parse(localStorage.getItem('pendientes') || '[]'); }
+function guardarPendiente(s) { const p = pendientes(); p.push(s); localStorage.setItem('pendientes', JSON.stringify(p)); }
+
+async function enviarPendientes() {
+  const lista = pendientes();
+  if (!lista.length) { $('btnReenviar').classList.add('oculto'); return; }
+  if (!cfg.url || !cfg.clave) { mensaje('Sesión guardada en el móvil. Configura la URL y la clave para enviarla.', true); $('btnReenviar').classList.remove('oculto'); return; }
+  mensaje('Enviando a tu hoja…');
+  const quedan = [];
+  let enlace = null;
+  for (const s of lista) {
+    try {
+      const r = await fetch(cfg.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ accion: 'sesion', clave: cfg.clave, sesion: s }) });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.error || 'error');
+      if (j.formulario) enlace = j.formulario;
+    } catch (e) { anotar('Envío fallido: ' + e.message); quedan.push(s); }
+  }
+  localStorage.setItem('pendientes', JSON.stringify(quedan));
+  $('btnReenviar').classList.toggle('oculto', !quedan.length);
+  if (quedan.length) { mensaje('No se pudieron enviar ' + quedan.length + ' sesiones. Están guardadas en el móvil: pulsa «Reenviar» cuando tengas conexión.', true); return; }
+  mensaje('Sesión enviada a tu hoja.');
+  if (enlace) { $('enlaceForm').href = enlace; $('enlaceForm').classList.remove('oculto'); }
+}
+$('btnReenviar').onclick = enviarPendientes;
+
+$('btnCopiarLog').onclick = () => navigator.clipboard.writeText(st.log.join('\n')).then(() => mensaje('Datos técnicos copiados.'));
+
+// ── Arranque ──
+if (!navigator.bluetooth) {
+  $('sinBluetooth').classList.remove('oculto'); $('btnEliptica').disabled = true; $('btnFC').disabled = true;
+}
+cargarAjustes();
+cargarObjetivo();
+actualizarTextoAuto();
+if (pendientes().length) $('btnReenviar').classList.remove('oculto');
+const enCurso = JSON.parse(localStorage.getItem('enCurso') || 'null');
+if (enCurso && enCurso.muestras && enCurso.muestras.length >= 60) {
+  if (confirm('Hay una sesión sin terminar (' + Math.round(enCurso.muestras.length / 60) + ' min). ¿Recuperarla para enviarla?')) {
+    st.inicio = enCurso.inicio; st.muestras = enCurso.muestras; st.segundos = enCurso.muestras.length;
+    $('btnTerminar').disabled = false; $('btnEmpezar').textContent = 'Continuar'; $('reloj').textContent = mmss(st.segundos);
+  } else localStorage.removeItem('enCurso');
+}
+</script>
+</body>
+</html>
