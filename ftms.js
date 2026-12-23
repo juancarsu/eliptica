@@ -185,6 +185,67 @@
     return nivel;
   }
 
+  /**
+   * Bloques de la sesión para el cronómetro: [{nombre, seg, nivel, rpm, fc:{min,max}}].
+   * Usa proxima_sesion.bloques si Gemini los dio; si no, los deduce del texto
+   * (minutos de calentamiento, intervalos «4×3' … / 2' …», vuelta a la calma y duración total).
+   */
+  function planBloques(p, fcMax) {
+    p = p || {};
+    fcMax = fcMax || 174;
+    const zona = (a, b) => ({ min: Math.round(fcMax * a), max: Math.round(fcMax * b) });
+    const fcPrincipal = rangoDeTexto(p.fc_objetivo) || zona(0.6, 0.7);
+
+    if (Array.isArray(p.bloques) && p.bloques.length) {
+      const bloques = p.bloques
+        .filter(b => b && Number(b.minutos) > 0)
+        .map(b => ({
+          nombre: String(b.nombre || 'Bloque'),
+          seg: Math.round(Number(b.minutos) * 60),
+          nivel: Number(b.nivel) >= 1 ? Math.round(Number(b.nivel)) : null,
+          rpm: b.rpm ? String(b.rpm) : '',
+          fc: (Number(b.fc_min) > 0 && Number(b.fc_max) > 0) ? { min: Number(b.fc_min), max: Number(b.fc_max) } : fcPrincipal
+        }));
+      if (bloques.length) return bloques;
+    }
+
+    const minutos = (t, def) => { const m = String(t || '').match(/(\d+(?:[.,]\d+)?)\s*(?:'|’|min)/); return m ? parseFloat(m[1].replace(',', '.')) : def; };
+    const calent = minutos(p.calentamiento, 5);
+    const calma = minutos(p.vuelta_a_la_calma, 5);
+    const total = Number(p.duracion_total_min) || 30;
+    const suave = zona(0.5, 0.65);
+    const nivelTexto = t => { const m = String(t || '').match(/(\d{1,2})/); return m ? Number(m[1]) : null; };
+    const lista = [{ nombre: 'Calentamiento', seg: calent * 60, nivel: null, rpm: '', fc: suave }];
+
+    const iv = String(p.parte_principal || '').match(/(\d+)\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(?:'|’|min).*?(?:\/|\bcon\b|\by\b|\+)\s*(\d+(?:[.,]\d+)?)\s*(?:'|’|min)/i);
+    let principal = Math.max(5, total - calent - calma);
+    if (iv) {
+      const n = Number(iv[1]), trabajo = parseFloat(iv[2].replace(',', '.')), rec = parseFloat(iv[3].replace(',', '.'));
+      for (let i = 1; i <= n; i++) {
+        lista.push({ nombre: 'Intervalo ' + i + '/' + n, seg: trabajo * 60, nivel: null, rpm: '', fc: fcPrincipal });
+        if (i < n) lista.push({ nombre: 'Recuperación ' + i + '/' + (n - 1), seg: rec * 60, nivel: null, rpm: '', fc: suave });
+      }
+      principal -= n * trabajo + (n - 1) * rec;
+      if (principal >= 1) lista.push({ nombre: 'Continua suave', seg: principal * 60, nivel: null, rpm: '', fc: zona(0.6, 0.7) });
+    } else {
+      lista.push({ nombre: 'Parte principal', seg: principal * 60, nivel: nivelTexto(p.nivel_resistencia), rpm: p.cadencia_rpm || '', fc: fcPrincipal });
+    }
+    lista.push({ nombre: 'Vuelta a la calma', seg: calma * 60, nivel: null, rpm: '', fc: suave });
+    return lista.map(b => Object.assign(b, { seg: Math.round(b.seg) }));
+  }
+
+  /** Fase en el segundo «seg»: índice, bloque, segundos que quedan, siguiente bloque y si ya terminó. */
+  function bloqueActual(bloques, seg) {
+    let acumulado = 0;
+    for (let i = 0; i < bloques.length; i++) {
+      acumulado += bloques[i].seg;
+      if (seg < acumulado) {
+        return { indice: i, bloque: bloques[i], restante: acumulado - seg, siguiente: bloques[i + 1] || null, terminado: false };
+      }
+    }
+    return { indice: bloques.length, bloque: null, restante: 0, siguiente: null, terminado: true, total: acumulado };
+  }
+
   /** Resumen de una lista de muestras {t, fc, nivel, cad, w, dist, kcal}. */
   function resumir(muestras, fcMax) {
     const conValor = k => muestras.filter(m => m[k] != null && !isNaN(m[k]));
@@ -220,7 +281,7 @@
 
   const api = {
     UUID, parseCrossTrainer, parseIndoorBike, parseRangoResistencia, parseFC,
-    factorResistencia, detectarFactorDatos, ordenResistencia, formatosResistencia, parseRespuestaControl, RESULTADOS_CONTROL, zonaFC, rangoDeTexto, decidirNivel, resumir
+    factorResistencia, detectarFactorDatos, ordenResistencia, formatosResistencia, parseRespuestaControl, RESULTADOS_CONTROL, zonaFC, rangoDeTexto, decidirNivel, planBloques, bloqueActual, resumir
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else raiz.FTMS = api;
