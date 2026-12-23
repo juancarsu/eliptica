@@ -105,11 +105,53 @@
     return rango.max > 20 ? 10 : 1;
   }
 
-  /** Orden «Set Target Resistance Level» (opcode 0x04) con el valor en sint16. */
-  function ordenResistencia(nivel, factor) {
+  /**
+   * Deduce de un valor real si la máquina envía el nivel tal cual (1) o en décimas (10).
+   * La EL 540 anuncia un rango 10-150 (décimas) pero envía el nivel tal cual (nivel 1 = 1).
+   * Devuelve null si el valor no permite saberlo.
+   */
+  function detectarFactorDatos(rango, bruto) {
+    if (bruto == null || !rango || !rango.max) return null;
+    if (rango.min > 1 && bruto > 0 && bruto < rango.min) return 1;
+    if (rango.max > 20 && bruto > rango.max / 10) return 10;
+    return null;
+  }
+
+  /**
+   * Orden «Set Target Resistance Level» (opcode 0x04).
+   * FTMS 1.0 define el parámetro como uint8 (1 byte) y versiones posteriores como sint16 (2 bytes);
+   * cada fabricante usa uno, así que se prueban ambos.
+   */
+  function ordenResistencia(nivel, factor, bytes) {
     const v = Math.round(nivel * factor);
+    if (bytes === 1) return new Uint8Array([0x04, Math.max(0, Math.min(255, v))]);
     return new Uint8Array([0x04, v & 0xff, (v >> 8) & 0xff]);
   }
+
+  /** Formatos a probar para cambiar el nivel, empezando por el preferido. */
+  function formatosResistencia(factorPreferido, guardado) {
+    const otro = factorPreferido === 10 ? 1 : 10;
+    const lista = [
+      { factor: factorPreferido, bytes: 2 }, { factor: factorPreferido, bytes: 1 },
+      { factor: otro, bytes: 2 }, { factor: otro, bytes: 1 }
+    ];
+    if (guardado) {
+      const i = lista.findIndex(f => f.factor === guardado.factor && f.bytes === guardado.bytes);
+      if (i > 0) lista.unshift(lista.splice(i, 1)[0]);
+    }
+    return lista;
+  }
+
+  /** Respuesta del Control Point: [0x80, opcode, resultado]. */
+  function parseRespuestaControl(dv) {
+    if (dv.byteLength < 3 || dv.getUint8(0) !== 0x80) return null;
+    return { opcode: dv.getUint8(1), resultado: dv.getUint8(2) };
+  }
+
+  const RESULTADOS_CONTROL = {
+    1: 'aceptado', 2: 'orden no admitida', 3: 'valor no válido',
+    4: 'la máquina no pudo hacerlo', 5: 'control no concedido'
+  };
 
   /** Zona (1-5) según % de la FC máxima, igual que Polar. 0 si está por debajo del 50 %. */
   function zonaFC(fc, fcMax) {
@@ -178,7 +220,7 @@
 
   const api = {
     UUID, parseCrossTrainer, parseIndoorBike, parseRangoResistencia, parseFC,
-    factorResistencia, ordenResistencia, zonaFC, rangoDeTexto, decidirNivel, resumir
+    factorResistencia, detectarFactorDatos, ordenResistencia, formatosResistencia, parseRespuestaControl, RESULTADOS_CONTROL, zonaFC, rangoDeTexto, decidirNivel, resumir
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else raiz.FTMS = api;

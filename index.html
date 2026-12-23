@@ -129,12 +129,12 @@
 </details>
 
 <details>
-  <summary>Datos técnicos (para calibrar)</summary>
+  <summary>Datos técnicos (para calibrar) · v4</summary>
   <pre id="log"></pre>
   <button id="btnCopiarLog" style="width:100%">Copiar</button>
 </details>
 
-<script src="ftms.js"></script>
+<script src="ftms.js?v=4"></script>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
@@ -158,9 +158,17 @@ function anotar(linea) {
   if (st.log.length > 80) st.log.splice(10, 1); // conserva las 10 primeras líneas y las últimas
   $('log').textContent = st.log.join('\n');
 }
-function factor() { return cfg.factor === 'auto' ? FTMS.factorResistencia(st.rango) : Number(cfg.factor); }
+const VERSION = 4;
+/** Factor entre el valor de resistencia que envía la máquina y el nivel de la consola. */
+function factor() {
+  if (cfg.factor !== 'auto') return Number(cfg.factor);
+  if (st.factorDatos) return st.factorDatos;
+  const guardado = Number(localStorage.getItem('factorDatos'));
+  return guardado || FTMS.factorResistencia(st.rango);
+}
+/** Niveles mínimo y máximo, a partir del rango que anuncia la máquina (en décimas según el estándar). */
 function rangoNiveles() {
-  const f = factor();
+  const f = FTMS.factorResistencia(st.rango);
   if (st.rango && st.rango.max) return { min: Math.max(1, Math.round(st.rango.min / f)), max: Math.round(st.rango.max / f) };
   return { min: 1, max: 15 };
 }
@@ -230,29 +238,75 @@ $('btnEliptica').onclick = async () => {
       if (st.log.length < 10 || Math.random() < 0.02) anotar('Datos: ' + hex(dv));
       const d = st.tipoDatos === 'cross_trainer' ? FTMS.parseCrossTrainer(dv) : FTMS.parseIndoorBike(dv);
       st.ultimo = d;
+      if (cfg.factor === 'auto' && !st.factorDatos) {
+        const f = FTMS.detectarFactorDatos(st.rango, d.resistencia_bruta);
+        if (f) { st.factorDatos = f; localStorage.setItem('factorDatos', String(f)); anotar('La máquina envía el nivel ' + (f === 1 ? 'tal cual' : 'en décimas')); }
+      }
       pintar();
     });
     await car.startNotifications();
 
-    try {
-      st.ctrl = await srv.getCharacteristic(U.CONTROL_POINT);
-      st.ctrl.addEventListener('characteristicvaluechanged', ev => anotar('Control: ' + hex(ev.target.value)));
-      await st.ctrl.startNotifications();
-      await escribirControl(new Uint8Array([0x00])); // Request Control
-      activarControl(true);
-    } catch (e) { st.ctrl = null; activarControl(false); anotar('Sin control de resistencia: ' + e.message); }
-
     $('chipEliptica').textContent = 'Elíptica: ' + (dev.name || 'conectada'); $('chipEliptica').classList.add('on');
     mensaje('Elíptica conectada. Empieza a pedalear para ver los datos.');
+
+    try {
+      st.ctrl = await srv.getCharacteristic(U.CONTROL_POINT);
+    } catch (e) {
+      st.ctrl = null; activarControl(false);
+      anotar('Sin punto de control FTMS: ' + e.message);
+      mensaje('Elíptica conectada, pero no permite cambiar la resistencia por Bluetooth: solo se puede leer el nivel.', true);
+      return;
+    }
+    st.ctrl.addEventListener('characteristicvaluechanged', alResponderControl);
+    try { await st.ctrl.startNotifications(); } catch (e) { anotar('El control no envía respuestas: ' + e.message); }
+    activarControl(true);
+    const r = await pedirControl();
+    if (r !== 1) anotar('Control aún no concedido (' + textoResultado(r) + '); se reintentará al cambiar de nivel.');
   } catch (e) {
     if (e.name !== 'NotFoundError') mensaje('No se pudo conectar la elíptica: ' + e.message, true);
   }
 };
 
-async function escribirControl(bytes) {
-  if (!st.ctrl) return;
-  if (st.ctrl.writeValueWithResponse) await st.ctrl.writeValueWithResponse(bytes); else await st.ctrl.writeValue(bytes);
-  anotar('Orden: ' + Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join(' '));
+// ── Control de resistencia ──
+function hexBytes(b) { return Array.from(b).map(x => x.toString(16).padStart(2, '0')).join(' '); }
+function textoResultado(r) {
+  return typeof r === 'number' ? (FTMS.RESULTADOS_CONTROL[r] || 'código ' + r) : String(r);
+}
+
+/** Respuestas (indicaciones) del Control Point: [0x80, opcode, resultado]. */
+function alResponderControl(ev) {
+  const dv = ev.target.value;
+  anotar('Control: ' + hex(dv));
+  const resp = FTMS.parseRespuestaControl(dv);
+  if (resp && st.espera && resp.opcode === st.espera.opcode) st.espera.res(resp.resultado);
+}
+
+/** Envía una orden y espera la respuesta de la máquina. Devuelve el código de resultado o un texto. */
+async function enviarControl(bytes, esperaMs) {
+  if (!st.ctrl) return 'sin control';
+  const opcode = bytes[0];
+  const respuesta = new Promise(res => {
+    st.espera = { opcode: opcode, res: res };
+    setTimeout(() => res('sin respuesta'), esperaMs || 2500);
+  });
+  try {
+    if (st.ctrl.writeValueWithResponse) await st.ctrl.writeValueWithResponse(bytes); else await st.ctrl.writeValue(bytes);
+  } catch (e) {
+    st.espera = null; anotar('Error al enviar ' + hexBytes(bytes) + ': ' + e.message);
+    return 'error al enviar (' + e.message + ')';
+  }
+  anotar('Orden: ' + hexBytes(bytes));
+  const r = await respuesta;
+  st.espera = null;
+  anotar('Resultado: ' + textoResultado(r));
+  return r;
+}
+
+/** «Request Control» (0x00) y después «Start or Resume» (0x07), que algunas máquinas exigen. */
+async function pedirControl() {
+  const r = await enviarControl(new Uint8Array([0x00]));
+  if (r === 1 || r === 'sin respuesta') await enviarControl(new Uint8Array([0x07]), 1500);
+  return r;
 }
 
 function activarControl(si) {
@@ -266,12 +320,57 @@ function nivelActual() {
   return st.ultimo.resistencia_bruta != null ? Math.round(st.ultimo.resistencia_bruta / factor()) : st.nivelPedido;
 }
 
+/** Espera hasta 2 s a que la máquina informe de un nivel distinto al de antes. */
+function nivelCambio(antes) {
+  return new Promise(res => {
+    let t = 0;
+    const iv = setInterval(() => {
+      t += 250;
+      const ahora = st.ultimo.resistencia_bruta;
+      if (ahora != null && ahora !== antes) { clearInterval(iv); res(true); }
+      else if (t >= 2000) { clearInterval(iv); res(false); }
+    }, 250);
+  });
+}
+
+/**
+ * Cambia el nivel probando los formatos posibles (×10 o ×1, 2 bytes o 1 byte) hasta que la máquina
+ * acepte uno, y recuerda el que funciona. Si la máquina no responde, comprueba si el nivel cambió.
+ */
 async function ponerNivel(n) {
-  const r = rangoNiveles();
-  n = Math.max(r.min, Math.min(r.max, n));
+  if (!st.ctrl) return;
+  const lim = rangoNiveles();
+  n = Math.max(lim.min, Math.min(lim.max, n));
   st.nivelPedido = n; st.segDesdeCambio = 0;
-  try { await escribirControl(FTMS.ordenResistencia(n, factor())); }
-  catch (e) { mensaje('La elíptica no ha aceptado el cambio de nivel: ' + e.message, true); }
+  if (st.cambiando) { st.nivelDeseado = n; return; }
+  st.cambiando = true;
+  try {
+    const guardado = JSON.parse(localStorage.getItem('formatoNivel') || 'null');
+    let fallo = '';
+    for (const fmt of FTMS.formatosResistencia(factor(), guardado)) {
+      const orden = FTMS.ordenResistencia(n, fmt.factor, fmt.bytes);
+      const antes = st.ultimo.resistencia_bruta;
+      let res = await enviarControl(orden);
+      if (res === 5) { await pedirControl(); res = await enviarControl(orden); }
+      if (res === 1 || (res === 'sin respuesta' && await nivelCambio(antes))) {
+        localStorage.setItem('formatoNivel', JSON.stringify(fmt));
+        anotar('Formato que funciona: ×' + fmt.factor + ', ' + fmt.bytes + ' byte(s)');
+        mensaje('Nivel ' + n + '.');
+        return;
+      }
+      fallo = textoResultado(res);
+      // Sin respuesta no se sabe si llegó: no se prueban otros formatos para no mandar valores raros.
+      // «Orden no admitida» significa que la máquina no acepta cambiar la resistencia por ningún formato.
+      if (res === 'sin respuesta' || res === 2 || String(res).indexOf('error') === 0) break;
+    }
+    mensaje('La elíptica no ha cambiado de nivel (' + fallo + '). Abre «Datos técnicos», pulsa Copiar y pásalo.', true);
+    if ($('chkAuto').checked) { $('chkAuto').checked = false; anotar('Ajuste automático desactivado porque no se pudo cambiar el nivel'); }
+  } finally {
+    st.cambiando = false;
+    const pendiente = st.nivelDeseado;
+    st.nivelDeseado = null;
+    if (pendiente != null && pendiente !== n) ponerNivel(pendiente);
+  }
 }
 $('btnMenos').onclick = () => ponerNivel((nivelActual() || 1) - 1);
 $('btnMas').onclick = () => ponerNivel((nivelActual() || 1) + 1);
@@ -418,6 +517,7 @@ $('btnCopiarLog').onclick = () => navigator.clipboard.writeText(st.log.join('\n'
 if (!navigator.bluetooth) {
   $('sinBluetooth').classList.remove('oculto'); $('btnEliptica').disabled = true; $('btnFC').disabled = true;
 }
+anotar('Versión de la página: ' + VERSION);
 cargarAjustes();
 cargarObjetivo();
 actualizarTextoAuto();
