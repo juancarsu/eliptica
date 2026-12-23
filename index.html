@@ -46,6 +46,17 @@
   pre { font-size: 11px; white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow: auto; color: var(--suave); }
   a.boton { display: block; text-align: center; text-decoration: none; color: #fff; background: var(--ok); border-radius: 12px; padding: 12px; font-weight: 600; margin-bottom: 10px; }
   .oculto { display: none !important; }
+  .crono { background: var(--panel); border: 1px solid var(--borde); border-radius: 14px; padding: 10px 12px; margin-bottom: 10px; }
+  .crono .fila-crono { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .crono .total { font-size: 56px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; }
+  .crono .fase { font-size: 20px; font-weight: 600; text-align: right; }
+  .crono .resta { font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; color: var(--z4); }
+  .crono .barra { height: 8px; background: #000; border-radius: 4px; overflow: hidden; margin: 8px 0 6px; }
+  .crono .barra div { height: 100%; width: 0; background: var(--ok); transition: width .9s linear; }
+  .crono .detalle { font-size: 14px; color: var(--suave); }
+  .crono .detalle b { color: var(--texto); }
+  .crono.aviso { animation: parpadeo .5s 6 alternate; }
+  @keyframes parpadeo { to { background: var(--acento); } }
 </style>
 </head>
 <body>
@@ -67,6 +78,16 @@
 </div>
 
 <div id="objetivo" class="objetivo">Cargando la sesión recomendada…</div>
+
+<div id="crono" class="crono">
+  <div class="fila-crono">
+    <div><div class="detalle">Tiempo total</div><div class="total" id="cTotal">00:00</div></div>
+    <div><div class="fase" id="cFase">Calentamiento</div><div class="resta" id="cResta">--:--</div></div>
+  </div>
+  <div class="barra"><div id="cBarra"></div></div>
+  <div class="detalle" id="cObjetivo"></div>
+  <div class="detalle" id="cSiguiente"></div>
+</div>
 
 <div class="rejilla">
   <div id="tileFC" class="tile grande">
@@ -129,12 +150,12 @@
 </details>
 
 <details>
-  <summary>Datos técnicos (para calibrar) · v4</summary>
+  <summary>Datos técnicos (para calibrar) · v5</summary>
   <pre id="log"></pre>
   <button id="btnCopiarLog" style="width:100%">Copiar</button>
 </details>
 
-<script src="ftms.js?v=4"></script>
+<script src="ftms.js?v=5"></script>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
@@ -158,7 +179,7 @@ function anotar(linea) {
   if (st.log.length > 80) st.log.splice(10, 1); // conserva las 10 primeras líneas y las últimas
   $('log').textContent = st.log.join('\n');
 }
-const VERSION = 4;
+const VERSION = 5;
 /** Factor entre el valor de resistencia que envía la máquina y el nivel de la consola. */
 function factor() {
   if (cfg.factor !== 'auto') return Number(cfg.factor);
@@ -191,13 +212,14 @@ $('btnGuardar').onclick = () => {
 
 // ── Sesión recomendada (desde la hoja) ──
 async function cargarObjetivo() {
-  if (!cfg.url || !cfg.clave) { $('objetivo').textContent = 'Configura la URL y la clave en «Ajustes» para ver la sesión recomendada.'; return; }
+  if (!cfg.url || !cfg.clave) { $('objetivo').textContent = 'Configura la URL y la clave en «Ajustes» para ver la sesión recomendada.'; ponerBloques(null); return; }
   try {
     const r = await fetch(cfg.url + '?accion=objetivo&clave=' + encodeURIComponent(cfg.clave));
     const j = await r.json();
     if (!j.ok) throw new Error(j.error || 'sin datos');
     const p = j.proxima_sesion || {};
     st.objetivo = FTMS.rangoDeTexto(p.fc_objetivo);
+    ponerBloques(j.proxima_sesion);
     st.objetivoTexto = p.fc_objetivo || '';
     $('objetivo').innerHTML = '';
     const linea = (et, v) => { if (!v) return; const d = document.createElement('div'); d.innerHTML = '<b></b> '; d.firstChild.textContent = et; d.append(String(v)); $('objetivo').append(d); };
@@ -208,6 +230,7 @@ async function cargarObjetivo() {
     actualizarTextoAuto();
   } catch (e) {
     $('objetivo').textContent = 'No se pudo cargar la sesión recomendada (' + e.message + ').';
+    ponerBloques(null);
   }
 }
 
@@ -423,8 +446,10 @@ function tic() {
     w: d.potencia_w != null ? d.potencia_w : null, dist: d.distancia_m != null ? d.distancia_m : null,
     kcal: d.kcal_total != null ? d.kcal_total : null
   });
-  if ($('chkAuto').checked) {
-    const objetivo = st.objetivo || { min: Math.round(cfg.fcMax * 0.6), max: Math.round(cfg.fcMax * 0.7) };
+  const fase = actualizarCrono();
+  // En bloques cortos (intervalos) se mantiene el nivel del bloque: el pulso tarda en responder.
+  if ($('chkAuto').checked && (!fase.bloque || fase.bloque.seg >= 300)) {
+    const objetivo = (fase.bloque && fase.bloque.fc) || st.objetivo || { min: Math.round(cfg.fcMax * 0.6), max: Math.round(cfg.fcMax * 0.7) };
     const r = rangoNiveles(), n = nivelActual();
     const cad = cadActual();
     if (cad == null || cad >= 50) { // si casi no pedaleas, no toca nada
@@ -435,13 +460,76 @@ function tic() {
   if (st.segundos % 10 === 0) localStorage.setItem('enCurso', JSON.stringify({ inicio: st.inicio, muestras: st.muestras }));
 }
 
+// ── Cronómetro por fases ──
+function ponerBloques(proxima) {
+  st.bloques = FTMS.planBloques(proxima, cfg.fcMax);
+  if (!st.corriendo) actualizarCrono(true);
+}
+
+function prepararSonido() {
+  try { if (!st.audio) st.audio = new (window.AudioContext || window.webkitAudioContext)(); st.audio.resume(); } catch (e) { /* sin sonido */ }
+}
+function pitido(veces) {
+  try { if (navigator.vibrate) navigator.vibrate(Array(veces).fill([300, 150]).flat()); } catch (e) { /* sin vibración */ }
+  if (!st.audio) return;
+  for (let i = 0; i < veces; i++) {
+    const o = st.audio.createOscillator(), g = st.audio.createGain(), t = st.audio.currentTime + i * 0.35;
+    o.frequency.value = 880; g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+    o.connect(g); g.connect(st.audio.destination); o.start(t); o.stop(t + 0.3);
+  }
+}
+function avisar(veces) {
+  pitido(veces);
+  $('crono').classList.remove('aviso'); void $('crono').offsetWidth; $('crono').classList.add('aviso');
+}
+
+/** Pinta el cronómetro y gestiona los cambios de fase. Devuelve la fase actual. */
+function actualizarCrono(soloPintar) {
+  const bloques = st.bloques || FTMS.planBloques(null, cfg.fcMax);
+  const f = FTMS.bloqueActual(bloques, st.segundos);
+  $('cTotal').textContent = mmss(st.segundos);
+  if (f.terminado) {
+    $('cFase').textContent = 'Sesión completada';
+    $('cResta').textContent = '+' + mmss(st.segundos - f.total);
+    $('cBarra').style.width = '100%';
+    $('cObjetivo').textContent = 'Ya puedes pulsar «Terminar y enviar».';
+    $('cSiguiente').textContent = '';
+  } else {
+    const b = f.bloque;
+    $('cFase').textContent = b.nombre + ' (' + (f.indice + 1) + '/' + bloques.length + ')';
+    $('cResta').textContent = mmss(f.restante);
+    $('cBarra').style.width = Math.round((1 - f.restante / b.seg) * 100) + '%';
+    const partes = [];
+    if (b.fc) partes.push('<b>' + b.fc.min + '-' + b.fc.max + ' ppm</b>');
+    if (b.nivel) partes.push('nivel <b>' + b.nivel + '</b>');
+    if (b.rpm) partes.push('<b>' + b.rpm + '</b> rpm');
+    $('cObjetivo').innerHTML = partes.length ? 'Objetivo: ' + partes.join(' · ') : '';
+    $('cSiguiente').textContent = f.siguiente ? 'Después: ' + f.siguiente.nombre + ' (' + mmss(f.siguiente.seg) + ')' : 'Después: fin';
+  }
+  if (soloPintar === true) return f;
+
+  if (f.indice !== st.indiceBloque) {
+    const empezando = st.indiceBloque === -1 || st.indiceBloque == null;
+    st.indiceBloque = f.indice;
+    if (f.terminado) { avisar(3); mensaje('¡Sesión completada!'); }
+    else {
+      if (!empezando) avisar(2);
+      if ($('chkAuto').checked && f.bloque.nivel) ponerNivel(f.bloque.nivel);
+    }
+  } else if (!f.terminado && f.restante === 10) {
+    pitido(1); // aviso 10 s antes de cambiar de fase
+  }
+  return f;
+}
+
 async function pedirPantallaEncendida() {
   try { if ('wakeLock' in navigator) st.wake = await navigator.wakeLock.request('screen'); } catch (e) { /* no crítico */ }
 }
 document.addEventListener('visibilitychange', () => { if (st.corriendo && document.visibilityState === 'visible') pedirPantallaEncendida(); });
 
 $('btnEmpezar').onclick = () => {
-  if (!st.inicio) { st.inicio = new Date().toISOString(); st.muestras = []; st.segundos = 0; }
+  prepararSonido();
+  if (!st.inicio) { st.inicio = new Date().toISOString(); st.muestras = []; st.segundos = 0; st.indiceBloque = -1; }
   st.corriendo = true; st.timer = setInterval(tic, 1000);
   $('btnEmpezar').disabled = true; $('btnPausa').disabled = false; $('btnTerminar').disabled = false;
   $('enlaceForm').classList.add('oculto');
@@ -457,7 +545,8 @@ $('btnTerminar').onclick = async () => {
   if (st.muestras.length < 60 && !confirm('La sesión dura menos de 1 minuto. ¿Enviarla igualmente?')) return;
   const sesion = construirSesion();
   guardarPendiente(sesion);
-  st.inicio = null; st.muestras = []; st.segundos = 0; localStorage.removeItem('enCurso');
+  st.inicio = null; st.muestras = []; st.segundos = 0; st.indiceBloque = -1; localStorage.removeItem('enCurso');
+  actualizarCrono(true);
   $('btnEmpezar').textContent = 'Empezar'; $('btnTerminar').disabled = true; $('reloj').textContent = '00:00';
   if (st.wake) { st.wake.release().catch(() => {}); st.wake = null; }
   await enviarPendientes();
